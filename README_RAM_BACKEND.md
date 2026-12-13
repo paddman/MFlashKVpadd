@@ -15,9 +15,10 @@ make -j cuda-ram ARCH=sm_80
 
 The result is `build/cuda-ram/sm_80/d2048/libmflashkv_ram.a`. Include
 `mflashkv/ram.hpp` and link the library with CUDA Runtime. Create a store with
-a byte capacity divisible by 4096, then use `ram_write_blocks` and
+a byte capacity divisible by 4096, then reserve IDs with `ram_alloc_blocks`, and use `ram_write_blocks` and
 `ram_read_blocks` with device-resident block-ID and page arrays on a CUDA
-stream. Block IDs outside the store capacity are ignored by the kernel.
+stream. Release IDs with `ram_free_blocks` only after all GPU work using those
+IDs has completed. Block IDs outside the store capacity are ignored by the kernel.
 Destroying the store synchronizes the selected GPU before unpinning RAM.
 
 Example capacity: `512ULL * 1024 * 1024 * 1024` requests 512 GiB of pinned
