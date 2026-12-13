@@ -8,9 +8,17 @@ DEPTH ?= 2048
 empty :=
 space := $(empty) $(empty)
 ifeq ($(origin BUILD),undefined)
-BUILD := $(ROOT)/build/$(if $(filter 1,$(LOCAL_ONLY)),cuda-local,cuda)/$(subst $(space),+,$(strip $(ARCH)))/d$(DEPTH)
+BUILD := $(ROOT)/build/$(if $(filter 1,$(RAM_ONLY)),cuda-ram,$(if $(filter 1,$(LOCAL_ONLY)),cuda-local,cuda))/$(subst $(space),+,$(strip $(ARCH)))/d$(DEPTH)
 else ifeq ($(LOCAL_ONLY),1)
 override BUILD := $(BUILD)/cuda-local
+endif
+ifeq ($(RAM_ONLY),1)
+LIBRARY := $(BUILD)/libmflashkv_ram.a
+OBJECTS := $(BUILD)/ram.o
+EXAMPLES :=
+else
+LIBRARY := $(BUILD)/libmflashkv_cuda.a
+OBJECTS := $(BUILD)/batch_kernels.o $(BUILD)/local_host.o
 endif
 # Honor caller overrides while using g++ for the default C++ compiler.
 ifeq ($(origin CXX),default)
@@ -29,8 +37,9 @@ CUDA_LDFLAGS := -L$(CUDA)/lib64 -L$(CUDA)/lib64/stubs -Wl,-rpath,$(CUDA)/lib64
 CUDA_LIBS := -lcudart
 DOCA_LDFLAGS := -L$(DOCA)/lib/x86_64-linux-gnu -Wl,-rpath,$(DOCA)/lib/x86_64-linux-gnu
 HOST_LIBS := -lcuda
-OBJECTS := $(BUILD)/batch_kernels.o $(BUILD)/local_host.o
-ifeq ($(LOCAL_ONLY),1)
+ifeq ($(RAM_ONLY),1)
+# Standalone pinned System RAM backend: no NVMe target, DOCA or RDMA objects.
+else ifeq ($(LOCAL_ONLY),1)
 override CPPFLAGS += -DMFLASHKV_CUDA_LOCAL_ONLY
 else
 override CPPFLAGS += -I$(DOCA)/include -DDOCA_ALLOW_EXPERIMENTAL_API
@@ -42,7 +51,7 @@ endif
 EXAMPLES := $(addprefix $(BUILD)/,read write)
 
 .PHONY: all
-all: $(BUILD)/libmflashkv_cuda.a $(EXAMPLES)
+all: $(LIBRARY) $(EXAMPLES)
 $(BUILD):
 	mkdir -p $@
 
@@ -52,11 +61,11 @@ $(BUILD)/%.o: %.cu Makefile | $(BUILD)
 	$(NVCC) $(CPPFLAGS) $(NVFLAGS) -MMD -MP -c $< -o $@
 $(BUILD)/%.o: $(ROOT)/examples/cuda/%.cc Makefile | $(BUILD)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -c $< -o $@
-$(BUILD)/libmflashkv_cuda.a: $(OBJECTS)
+$(LIBRARY): $(OBJECTS)
 	$(RM) $@
 	$(AR) rcs $@ $^
 
-$(EXAMPLES): $(BUILD)/%: $(BUILD)/%.o $(BUILD)/libmflashkv_cuda.a
+$(EXAMPLES): $(BUILD)/%: $(BUILD)/%.o $(LIBRARY)
 	$(CXX) $(LDFLAGS) $(CUDA_LDFLAGS) $^ $(HOST_LIBS) $(CUDA_LIBS) $(LDLIBS) -o $@
 
 -include $(wildcard $(BUILD)/*.d)
