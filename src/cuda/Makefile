@@ -49,7 +49,7 @@ OBJECTS += $(BUILD)/host.o
 endif
 
 ifeq ($(RAM_ONLY),1)
-EXAMPLES :=
+# RAM smoke test is built from examples/cuda/ram_smoke.cu.
 else
 EXAMPLES := $(addprefix $(BUILD)/,read write)
 endif
@@ -65,6 +65,8 @@ $(BUILD)/%.o: %.cu Makefile | $(BUILD)
 	$(NVCC) $(CPPFLAGS) $(NVFLAGS) -MMD -MP -c $< -o $@
 $(BUILD)/%.o: $(ROOT)/examples/cuda/%.cc Makefile | $(BUILD)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -c $< -o $@
+$(BUILD)/%.o: $(ROOT)/examples/cuda/%.cu Makefile | $(BUILD)
+	$(NVCC) $(CPPFLAGS) $(NVFLAGS) -MMD -MP -c $< -o $@
 $(LIBRARY): $(OBJECTS)
 	$(RM) $@
 	$(AR) rcs $@ $^
