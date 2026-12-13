@@ -1,0 +1,159 @@
+diff --git a/tools/server/CMakeLists.txt b/tools/server/CMakeLists.txt
+index 055dab8..3069943 100644
+--- a/tools/server/CMakeLists.txt
++++ b/tools/server/CMakeLists.txt
+@@ -79,2 +79,12 @@ install(TARGETS ${TARGET} RUNTIME)
+ target_link_libraries(${TARGET} PRIVATE llama-server-impl)
+ target_compile_features(${TARGET} PRIVATE cxx_std_17)
++
++# This optional patch is for the standalone MFlashKV CUDA RAM backend.
++find_package(CUDAToolkit REQUIRED)
++set(MFLASHKV_ROOT "" CACHE PATH "Root of the MFlashKV source checkout")
++set(MFLASHKV_LIBRARY "${MFLASHKV_ROOT}/build/cuda-ram/sm_80/d2048/libmflashkv_ram.a" CACHE FILEPATH "Built RAM library")
++if (NOT EXISTS "${MFLASHKV_ROOT}/include/mflashkv/ram.hpp" OR NOT EXISTS "${MFLASHKV_LIBRARY}")
++    message(FATAL_ERROR "Build cuda-ram first and set MFLASHKV_ROOT and MFLASHKV_LIBRARY")
++endif()
++target_include_directories(server-context PRIVATE "${MFLASHKV_ROOT}/include")
++target_link_libraries(server-context PRIVATE "${MFLASHKV_LIBRARY}" CUDA::cudart)
+diff --git a/tools/server/pinned-prompt.h b/tools/server/pinned-prompt.h
+new file mode 100644
+index 0000000..4df742e
+--- /dev/null
++++ b/tools/server/pinned-prompt.h
+@@ -0,0 +1,72 @@
++#pragma once
++#include "mflashkv/ram.hpp"
++#include <cuda_runtime.h>
++#include <cstdio>
++#include <vector>
++#include <algorithm>
++#include <cstring>
++
++struct pinned_prompt {
++    pinned_prompt() = default;
++    pinned_prompt(const pinned_prompt&) = delete;
++    pinned_prompt& operator=(const pinned_prompt&) = delete;
++    mflashkv::cuda::RamStore* store = nullptr;
++    size_t bytes = 0;
++    ~pinned_prompt() {
++        if (store && mflashkv::cuda::destroy_ram_store(&store))
++            std::fprintf(stderr, "MFlashKV destroy failed\n");
++    }
++    bool transfer(uint8_t* buf, size_t len, bool write) {
++        using namespace mflashkv::cuda;
++        int prev = 0;
++        if (!len || len > (1ull << 30) || cudaGetDevice(&prev) != cudaSuccess)
++            return false;
++        struct reset {
++            int prev;
++            uint8_t* pages = nullptr;
++            uint64_t* ids = nullptr;
++            ~reset() {
++                if (pages)
++                    cudaFree(pages);
++                if (ids)
++                    cudaFree(ids);
++                cudaSetDevice(prev);
++            }
++        } gpu{prev};
++        if (cudaSetDevice(0) != cudaSuccess)
++            return false;
++        const size_t blocks = (len + 4095) / 4096;
++        if (write && create_ram_store(0, blocks * 4096, &store))
++            return false;
++        if (!store || (!write && bytes != len))
++            return false;
++        constexpr size_t cap = 1024;
++        uint64_t ids[cap];
++        if (cudaMalloc(&gpu.pages, cap * 4096) || cudaMalloc(&gpu.ids, cap * 8))
++            return false;
++        for (size_t i = 0; i < blocks; i += cap) {
++            size_t n = std::min(cap, blocks - i), size = std::min(len - i * 4096, n * 4096);
++            if (write && ram_alloc_blocks(store, n, ids))
++                return false;
++            for (size_t j = 0; j < n; j++) {
++                if (write && ids[j] != i + j)
++                    return false;
++                ids[j] = i + j;
++            }
++            if (cudaMemcpy(gpu.ids, ids, n * 8, cudaMemcpyHostToDevice))
++                return false;
++            if (write) {
++                if (size < n * 4096 && cudaMemset(gpu.pages + size, 0, n * 4096 - size))
++                    return false;
++                if (cudaMemcpy(gpu.pages, buf + i * 4096, size, cudaMemcpyHostToDevice) ||
++                    ram_write_blocks(store, gpu.ids, gpu.pages, n, 0) || cudaStreamSynchronize(0))
++                    return false;
++            } else if (ram_read_blocks(store, gpu.ids, gpu.pages, n, 0) ||
++                       cudaMemcpy(buf + i * 4096, gpu.pages, size, cudaMemcpyDeviceToHost))
++                return false;
++        }
++        bytes = len;
++        std::fprintf(stderr, "MFlashKV %s %zu bytes\n", write ? "write" : "read", len);
++        return true;
++    }
++};
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index 5fddbbf..e460fd0 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -1,2 +1,3 @@
++#include "pinned-prompt.h"
+ #include "server-context.h"
+ #include <atomic>
+@@ -381,4 +382,13 @@ struct server_slot {
+         }
+
++        auto pinned = std::make_shared<pinned_prompt>();
++        if (pinned->transfer(cur->data.main.data(), n_tgt, true)) {
++            cur->data.pinned = pinned;
++            cur->data.pinned_bytes = n_tgt;
++            common_state_data().swap(cur->data.main);
++        } else {
++            SRV_WRN("%s", "MFlashKV fallback to ordinary RAM\n");
++        }
++
+         SLT_TRC(*this, "prompt cache save took %.2f ms\n", (ggml_time_us() - t_start) / 1000.0);
+
+diff --git a/tools/server/server-slot-sched.cpp b/tools/server/server-slot-sched.cpp
+index 526a144..fec03e5 100644
+--- a/tools/server/server-slot-sched.cpp
++++ b/tools/server/server-slot-sched.cpp
+@@ -1,2 +1,3 @@
++#include "pinned-prompt.h"
+ #include "server-slot-sched.h"
+
+@@ -231,5 +232,13 @@ bool server_prompt_cache::load(server_prompt & prompt, const server_tokens & tok
+
+         {
+-            const auto & data = it_best->data.main;
++            common_state_data stage;
++            if (it_best->data.pinned) {
++                stage.resize(it_best->data.pinned_bytes);
++                if (!it_best->data.pinned->transfer(stage.data(), stage.size(), false)) {
++                    states.erase(it_best);
++                    return false;
++                }
++            }
++            const auto & data = it_best->data.pinned ? stage : it_best->data.main;
+
+             const size_t size = data.size();
+diff --git a/tools/server/server-slot-sched.h b/tools/server/server-slot-sched.h
+index f1be0fe..9c3f759 100644
+--- a/tools/server/server-slot-sched.h
++++ b/tools/server/server-slot-sched.h
+@@ -54,10 +54,13 @@ struct server_prompt {
+ };
+
++struct pinned_prompt;
+ struct server_prompt_data {
+     common_state_data main;
+     common_state_data drft;
++    std::shared_ptr<pinned_prompt> pinned = {};
++    size_t pinned_bytes = 0;
+
+     size_t size() const {
+-        return main.size() + drft.size();
++        return main.size() + drft.size() + pinned_bytes;
+     }
+ };
