@@ -15,7 +15,7 @@ endif
 ifeq ($(RAM_ONLY),1)
 LIBRARY := $(BUILD)/libmflashkv_ram.a
 OBJECTS := $(BUILD)/ram.o
-EXAMPLES :=
+EXAMPLES := $(BUILD)/ram_smoke
 else
 LIBRARY := $(BUILD)/libmflashkv_cuda.a
 OBJECTS := $(BUILD)/batch_kernels.o $(BUILD)/local_host.o
