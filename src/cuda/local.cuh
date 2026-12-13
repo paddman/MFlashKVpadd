@@ -63,12 +63,16 @@ __device__ inline LocalReadScratch& local_read_scratch() {
 }
 
 __device__ inline void init_read_barriers(LocalReadScratch& scratch) {
+#if __CUDA_ARCH__ >= 900
     if (threadIdx.x < kLocalReadWarps) {
         const uint32_t barrier = __cvta_generic_to_shared(&scratch.barriers[threadIdx.x]);
         asm volatile("mbarrier.init.shared::cta.b64 [%0], 1;\n\tfence.proxy.async.shared::cta;"
                      :: "r"(barrier) : "memory");
     }
     __syncthreads();
+#else
+    (void)scratch;
+#endif
 }
 
 // The queue owner and copy workers arrive from different instruction sites.
@@ -87,6 +91,7 @@ __device__ inline void copy_slots(DeviceLink* q, const Lanes& lanes, LocalReadSc
         if (skip_completed && (seen[i / 32] & (1u << (i % 32))))
             continue;
         const uint32_t slot = Pipelined ? scratch.slots[i] : i;
+#if __CUDA_ARCH__ >= 900
         if (!lanes.rank) {
             uint64_t token;
             asm volatile("fence.proxy.async;\n\t"
@@ -105,6 +110,11 @@ __device__ inline void copy_slots(DeviceLink* q, const Lanes& lanes, LocalReadSc
         sync(lanes);
         copy_page(lanes, scratch.requests[slot].address, scratch.pages[warp]);
         sync(lanes);
+#else
+        // Ampere (including A30) has no TMA/mbarrier bulk-copy path.
+        // Copy directly from the mapped NVMe staging slot with the owning warp.
+        copy_page(lanes, scratch.requests[slot].address, slot_address(q, slot));
+#endif
     }
 }
 
