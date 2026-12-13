@@ -1,9 +1,10 @@
 .DEFAULT_GOAL := help
-.PHONY: help cuda cuda-local ascend ascend950 all examples target target-hbm clean
+.PHONY: help cuda cuda-local cuda-ram ascend ascend950 all examples target target-hbm clean
 
 help:
 	@echo "make cuda                      Build the CUDA library and read/write examples"
 	@echo "make cuda-local                Build CUDA with local NVMe support only"
+	@echo "make cuda-ram                  Build the System RAM KV backend (A30/SM80+)"
 	@echo "make target TRANSPORT=local    Build the CUDA SSD target without RDMA dependencies"
 	@echo "make ascend                    Build the Ascend library and read/write examples"
 	@echo "make target TRANSPORT=verbs    Build the CUDA SSD target with local and RoCE access"
@@ -16,10 +17,13 @@ cuda ascend:
 cuda-local:
 	$(MAKE) -C src/cuda LOCAL_ONLY=1 $(if $(BUILD),BUILD="$(abspath $(BUILD))")
 
+cuda-ram:
+	$(MAKE) -C src/cuda RAM_ONLY=1 $(if $(BUILD),BUILD="$(abspath $(BUILD))")
+
 ascend950: ascend
 
 all examples:
-	@echo "Choose a backend with 'make cuda' or 'make ascend'." >&2
+	@echo "Choose a backend with 'make cuda', 'make cuda-local', 'make cuda-ram' or 'make ascend'." >&2
 	@exit 2
 
 target:

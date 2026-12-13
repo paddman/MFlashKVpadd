@@ -149,3 +149,10 @@ The [read](examples/ascend/read.cc) and [write](examples/ascend/write.cc) exampl
 ### Restore the SSD
 
 After the initiator exits, run `target/target_ctl stop 0` on the SSD host. Once STOP succeeds, wait for any HBM owner to exit, unload `mflashkv_target`, rebind the native NVMe driver and verify the device identity. If STOP fails, keep the module and its active memory in place, resolve the error and retry.
+
+
+## System RAM backend
+
+For NVIDIA A30 and other CUDA GPUs supporting mapped host memory, see
+[README_RAM_BACKEND.md](README_RAM_BACKEND.md). Build it independently with
+`make -j cuda-ram ARCH=sm_80`; it requires no NVMe target module or DOCA.
