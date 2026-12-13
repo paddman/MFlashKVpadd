@@ -16,6 +16,11 @@ struct RamStore;
 [[nodiscard]] int destroy_ram_store(RamStore** store);
 [[nodiscard]] uint64_t ram_store_capacity_bytes(const RamStore* store);
 [[nodiscard]] uint64_t ram_store_capacity_blocks(const RamStore* store);
+[[nodiscard]] uint64_t ram_store_free_blocks(const RamStore* store);
+
+// Host-side thread-safe block allocator. Allocation is all-or-nothing.
+[[nodiscard]] int ram_alloc_blocks(RamStore* store, uint32_t count, uint64_t* host_block_ids);
+[[nodiscard]] int ram_free_blocks(RamStore* store, uint32_t count, const uint64_t* host_block_ids);
 
 // Device-side block_ids contains count uint64_t block indices. Device-side
 // pages contains count contiguous 4 KiB pages. Invalid block indices are
