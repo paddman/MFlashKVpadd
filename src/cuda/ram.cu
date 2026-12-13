@@ -2,6 +2,7 @@
 
 #include <cuda_runtime.h>
 #include <cerrno>
+#include <cstring>
 #include <limits>
 #include <new>
 
