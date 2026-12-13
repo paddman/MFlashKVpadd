@@ -1,0 +1,29 @@
+#pragma once
+
+#include <cuda_runtime_api.h>
+#include <cstdint>
+
+namespace mflashkv::cuda {
+
+inline constexpr uint32_t kRamBlockBytes = 4096;
+
+struct RamStore;
+
+// Allocate page-locked, CUDA-mapped System RAM. The allocation is owned by the
+// store and remains pinned until destroy_ram_store succeeds. One store belongs
+// to the CUDA device selected at creation.
+[[nodiscard]] int create_ram_store(int gpu, uint64_t bytes, RamStore** out);
+[[nodiscard]] int destroy_ram_store(RamStore** store);
+[[nodiscard]] uint64_t ram_store_capacity_bytes(const RamStore* store);
+[[nodiscard]] uint64_t ram_store_capacity_blocks(const RamStore* store);
+
+// Device-side block_ids contains count uint64_t block indices. Device-side
+// pages contains count contiguous 4 KiB pages. Invalid block indices are
+// ignored; all valid transfers are ordered on the supplied CUDA stream.
+// The caller must keep both device buffers alive until stream completion.
+[[nodiscard]] int ram_write_blocks(RamStore* store, const uint64_t* device_block_ids,
+                                   const void* device_pages, uint32_t count, cudaStream_t stream);
+[[nodiscard]] int ram_read_blocks(RamStore* store, const uint64_t* device_block_ids,
+                                  void* device_pages, uint32_t count, cudaStream_t stream);
+
+} // namespace mflashkv::cuda
