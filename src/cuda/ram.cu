@@ -5,6 +5,8 @@
 #include <cstring>
 #include <limits>
 #include <new>
+#include <mutex>
+#include <vector>
 
 namespace mflashkv::cuda {
 
@@ -13,6 +15,10 @@ struct RamStore {
     uint64_t bytes = 0;
     void* host = nullptr;
     void* device = nullptr;
+    mutable std::mutex allocator_mutex;
+    std::vector<uint64_t> allocated;
+    uint64_t next_hint = 0;
+    uint64_t used_blocks = 0;
 };
 
 namespace {
@@ -89,6 +95,13 @@ int create_ram_store(int gpu, uint64_t bytes, RamStore** out) {
         return -ENOMEM;
     store->gpu = gpu;
     store->bytes = bytes;
+    try {
+        const uint64_t blocks = bytes / kRamBlockBytes;
+        store->allocated.assign(static_cast<size_t>((blocks + 63) / 64), 0);
+    } catch (const std::bad_alloc&) {
+        delete store;
+        return -ENOMEM;
+    }
 
     e = cudaHostAlloc(&store->host, static_cast<size_t>(bytes),
                       cudaHostAllocPortable | cudaHostAllocMapped);
@@ -141,6 +154,54 @@ uint64_t ram_store_capacity_bytes(const RamStore* store) {
 
 uint64_t ram_store_capacity_blocks(const RamStore* store) {
     return store ? store->bytes / kRamBlockBytes : 0;
+}
+
+uint64_t ram_store_free_blocks(const RamStore* store) {
+    if (!store) return 0;
+    std::lock_guard<std::mutex> lock(store->allocator_mutex);
+    return store->bytes / kRamBlockBytes - store->used_blocks;
+}
+
+int ram_alloc_blocks(RamStore* store, uint32_t count, uint64_t* ids) {
+    if (!store || (count && !ids)) return -EINVAL;
+    if (!count) return 0;
+    std::lock_guard<std::mutex> lock(store->allocator_mutex);
+    const uint64_t capacity = store->bytes / kRamBlockBytes;
+    if (count > capacity - store->used_blocks) return -ENOSPC;
+    std::vector<uint64_t> selected;
+    try { selected.reserve(count); } catch (const std::bad_alloc&) { return -ENOMEM; }
+    uint64_t candidate = store->next_hint, scanned = 0;
+    while (selected.size() < count && scanned < capacity) {
+        const uint64_t mask = uint64_t(1) << (candidate % 64);
+        if (!(store->allocated[candidate / 64] & mask)) selected.push_back(candidate);
+        if (++candidate == capacity) candidate = 0;
+        ++scanned;
+    }
+    if (selected.size() != count) return -ENOSPC;
+    for (uint64_t id : selected) store->allocated[id / 64] |= uint64_t(1) << (id % 64);
+    for (uint32_t i = 0; i < count; ++i) ids[i] = selected[i];
+    store->used_blocks += count;
+    store->next_hint = candidate;
+    return 0;
+}
+
+int ram_free_blocks(RamStore* store, uint32_t count, const uint64_t* ids) {
+    if (!store || (count && !ids)) return -EINVAL;
+    if (!count) return 0;
+    std::lock_guard<std::mutex> lock(store->allocator_mutex);
+    const uint64_t capacity = store->bytes / kRamBlockBytes;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (ids[i] >= capacity) return -EINVAL;
+        const uint64_t mask = uint64_t(1) << (ids[i] % 64);
+        if (!(store->allocated[ids[i] / 64] & mask)) return -EALREADY;
+        for (uint32_t j = 0; j < i; ++j) if (ids[j] == ids[i]) return -EINVAL;
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        store->allocated[ids[i] / 64] &= ~(uint64_t(1) << (ids[i] % 64));
+        if (ids[i] < store->next_hint) store->next_hint = ids[i];
+    }
+    store->used_blocks -= count;
+    return 0;
 }
 
 int ram_write_blocks(RamStore* store, const uint64_t* ids, const void* pages,
