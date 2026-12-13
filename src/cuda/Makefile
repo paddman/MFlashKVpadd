@@ -48,7 +48,11 @@ HOST_LIBS += $(DOCA_LDFLAGS) -ldoca_verbs -ldoca_common -libverbs -lmlx5
 OBJECTS += $(BUILD)/host.o
 endif
 
+ifeq ($(RAM_ONLY),1)
+EXAMPLES :=
+else
 EXAMPLES := $(addprefix $(BUILD)/,read write)
+endif
 
 .PHONY: all
 all: $(LIBRARY) $(EXAMPLES)
