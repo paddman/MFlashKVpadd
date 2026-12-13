@@ -34,8 +34,11 @@ atomically. Restart ComfyUI when the queue is empty.
 2. Select the MiniMax CLIP loader with device set to CPU. Use the H3
    video VAE and MiniMaxH3ImageToVideo. Start with 128 x 128 and 5 frames.
 3. Use the sampler settings appropriate for the installed checkpoint and LoRAs.
-   Use VAEDecodeTiled, CreateVideo and SaveVideo. H3 implements internal
-   tiling and can ignore user-supplied tile sizes.
+   Use **MFlashKV H3 Serial VAE Decode** with the sampler output and the
+   same H3 VAE. Then use CreateVideo and SaveVideo. This decoder uses
+   ComfyUI's native H3 spatial blending and temporal windows but processes
+   a single spatial tile per call. The stock H3 decoder can batch four
+   tiles even with VAEDecodeTiled, which can exhaust the shared GPU.
 4. Check the log for verified pages, mapped QKV size and sampler progress.
    Verify the video dimensions and decoded frame count. Disabling the
    extension only requires switching the graph back to the stock loader.

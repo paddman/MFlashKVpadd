@@ -209,9 +209,42 @@ class MFlashKVH3Loader(io.ComfyNode):
         return io.NodeOutput(load_h3(path))
 
 
+class MFlashKVH3Decode(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(node_id="MFlashKVH3Decode", display_name="MFlashKV H3 Serial VAE Decode",
+                         category="model/latent", inputs=[io.Latent.Input("samples"), io.Vae.Input("vae")],
+                         outputs=[io.Image.Output()])
+
+    @classmethod
+    def execute(cls, samples, vae):
+        from comfy.ldm.minimax.vae import MiniMaxH3VideoVAE
+        decoder = vae.first_stage_model
+        if type(decoder) is not MiniMaxH3VideoVAE or not decoder.tiling:
+            raise ValueError("Expected a spatially tiled MiniMax H3 video VAE")
+        latent = samples["samples"]
+        if latent.is_nested:
+            latent = latent.unbind()[0]
+        if latent.ndim != 5 or latent.shape[0] != 1:
+            raise ValueError("Use a single H3 video per job")
+
+        def serial_row(z_row, x_idx, x_len):
+            # Preserve H3's own tile coordinates, blending and time windows.
+            # The default row decoder can batch four tiles on a shared GPU.
+            for start, length in zip(x_idx, x_len):
+                comfy.model_management.throw_exception_if_processing_interrupted()
+                tile = z_row[..., start // decoder.vae_ratio:(start + length) // decoder.vae_ratio]
+                yield decoder._decode_pixels(tile.contiguous())
+
+        local = vae.clone()
+        local.patcher.add_object_patch("_decode_tile_row", serial_row)
+        images = local.decode_tiled(latent, tile_x=16, tile_y=16, overlap=2, tile_t=8, overlap_t=2)
+        return io.NodeOutput(images.flatten(0, 1) if images.ndim == 5 else images)
+
+
 class Extension(ComfyExtension):
     async def get_node_list(self):
-        return [MFlashKVH3Loader]
+        return [MFlashKVH3Loader, MFlashKVH3Decode]
 
 
 async def comfy_entrypoint():
