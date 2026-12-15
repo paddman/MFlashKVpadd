@@ -1,3 +1,39 @@
+# System RAM KV backend
+
+## AMD Instinct MI210 on Linux
+
+The experimental HIP backend uses mapped, page-locked System RAM for 4 KiB
+blocks. Install a ROCm development toolkit with `hipcc` and a driver that
+exposes the GPU to this process. From the repository root run
+
+```sh
+rocminfo | grep -E 'Name:.*gfx'
+make -j4 hip-ram ARCH=gfx90a
+make hip-ram-test GPU=0
+# With a second visible MI210, verify it independently.
+make hip-ram-test GPU=1
+```
+
+Each test creates a fresh 4 MiB store, verifies zeroed pages, writes a distinct
+pattern, reads all pages in reverse ID order on a nonblocking stream and checks
+allocator accounting. Set `BLOCKS=16384` to test 64 MiB. The smoke test accepts
+1 through 65,536 blocks. It needs one equally sized GPU buffer and a host copy.
+It fails when the device, mapping or data verification fails.
+
+Include [mflashkv/hip_ram.hpp](include/mflashkv/hip_ram.hpp), link
+`build/hip-ram/gfx90a/libmflashkv_hip_ram.a` using `hipcc`, and use
+`mflashkv::hip` with a `hipStream_t` from the selected GPU. See
+[ram_smoke.cpp](examples/hip/ram_smoke.cpp) for the complete call sequence.
+Override `HIPCC` for a custom compiler path. For another supported GPU,
+pass its `ARCH=gfx...` to both build and test. Hardware validation is pending.
+
+Each store belongs to one GPU. Use separate stores on a two-card host.
+The allocator returns IDs in host memory. Copy the IDs to the GPU before
+submitting transfers. Synchronize the stream before freeing IDs or buffers.
+The HIP API selects the store's device on the calling thread. Destroying
+the store synchronizes that device before releasing the mapping.
+Check `free -h`, `ulimit -l` and container limits before scaling the pool.
+PCIe bandwidth and latency limit throughput relative to local GPU memory.
 
 ## CUDA System RAM KV backend (A30 / SM80+)
 
