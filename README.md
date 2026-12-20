@@ -153,6 +153,14 @@ After the initiator exits, run `target/target_ctl stop 0` on the SSD host. Once 
 
 ## System RAM backend
 
-For NVIDIA A30 and other CUDA GPUs supporting mapped host memory, see
-[README_RAM_BACKEND.md](README_RAM_BACKEND.md). Build it independently with
-`make -j cuda-ram ARCH=sm_80`; it requires no NVMe target module or DOCA.
+Store 4 KiB blocks in pinned host RAM over PCIe. These builds run independently
+of the NVMe target module, DOCA and RDMA.
+
+| Device | Build | Verification |
+|---|---|---|
+| NVIDIA A30 (CUDA) | `make -j cuda-ram ARCH=sm_80` | [CUDA checks](README_RAM_BACKEND.md#optional-a30-validation) |
+| AMD Instinct MI210 (ROCm, experimental) | `make -j hip-ram ARCH=gfx90a` | [HIP smoke test](README_RAM_BACKEND.md#amd-instinct-mi210-on-linux) |
+
+The [llama.cpp integration](integrations/llama.cpp/README.md) can save and
+restore prompt snapshots with either backend. The NVMe initiators above and
+the ComfyUI H3 extension have separate hardware requirements.

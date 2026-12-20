@@ -19,11 +19,10 @@ static void batch_set_tokens(llama_batch_ext* batch, const llama_token* tokens, 
     }
     llama_batch_ext_set_output_logits(batch, n_tokens - 1, true);
 }
-#include "mflashkv/ram.hpp"
-#include <cuda_runtime.h>
+#include "ram_runtime.hpp"
 #include <chrono>
 #include <cstdlib>
-using namespace mflashkv::cuda;
+using namespace mf_gpu::ram;
 using namespace std;
 #define TEST(c)                                                                                         \
     do {                                                                                                \
@@ -59,23 +58,23 @@ void exchange(llama_context* ctx) {
     TEST(!ram_alloc_blocks(s, count, ids.data()));
     uint64_t* d;
     uint8_t* x;
-    TEST(!cudaSetDevice(0));
-    TEST(!cudaMalloc(&d, count * 8));
-    TEST(!cudaMalloc(&x, len));
-    TEST(!cudaMemcpy(d, ids.data(), count * 8, cudaMemcpyHostToDevice));
-    TEST(!cudaMemcpy(x, in.data(), len, cudaMemcpyHostToDevice));
+    TEST(!mf_gpu::set_device(0));
+    TEST(!mf_gpu::allocate(&d, count * 8));
+    TEST(!mf_gpu::allocate(&x, len));
+    TEST(!mf_gpu::copy(d, ids.data(), count * 8, mf_gpu::to_device));
+    TEST(!mf_gpu::copy(x, in.data(), len, mf_gpu::to_device));
     TEST(!ram_write_blocks(s, d, x, count, 0));
-    TEST(!cudaDeviceSynchronize());
+    TEST(!mf_gpu::sync_device());
     llama_memory_clear(llama_get_memory(ctx), true);
     TEST(llama_memory_seq_pos_max(llama_get_memory(ctx), 0) < 0);
-    TEST(!cudaSetDevice(0));
-    TEST(!cudaMemset(x, 0, len));
+    TEST(!mf_gpu::set_device(0));
+    TEST(!mf_gpu::fill(x, 0, len));
     TEST(!ram_read_blocks(s, d, x, count, 0));
-    TEST(!cudaDeviceSynchronize());
-    TEST(!cudaMemcpy(out.data(), x, len, cudaMemcpyDeviceToHost));
+    TEST(!mf_gpu::sync_device());
+    TEST(!mf_gpu::copy(out.data(), x, len, mf_gpu::to_host));
     TEST(in == out);
-    TEST(!cudaFree(x));
-    TEST(!cudaFree(d));
+    TEST(!mf_gpu::release(x));
+    TEST(!mf_gpu::release(d));
     for (unsigned i = 0; i < count; i += 256)
         TEST(!ram_free_blocks(s, min(256U, count - i), ids.data() + i));
     TEST(ram_store_free_blocks(s) == count);
