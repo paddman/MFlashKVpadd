@@ -18,6 +18,39 @@ MFlashKV lets accelerator kernels read and write 4 KiB blocks on an NVMe SSD. Ea
 
 The application owns payload memory and chooses the link for each request. Both backends accept the same descriptor array, device-side request counts and per-request status layout. Shared descriptors live in `mflashkv`. The `mflashkv::cuda` and `mflashkv::ascend` APIs supply connection setup and kernel launch on their native streams. [API and ownership](API_IOLINK.md) · [Transport design](DESIGN.md)
 
+## AMD ROCm: H3 image-to-video with system RAM (experimental)
+
+**ROCm H3 integration developed by paddman with Cherry, paddman's AI assistant.** Original MFlashKV contributions and MIT license are retained.
+
+The [ComfyUI H3 ROCm integration](integrations/comfyui/MFlashKV_H3_ROCm/README.md) is an opt-in path for running dense MiniMax H3 image-to-video inference on a single AMD Instinct MI210. It is independent of the NVMe target module: model weights can be kept in system RAM, staged into VRAM for the active inference phase, and returned to RAM when that phase finishes. The GPU performs model inference; host RAM provides a weight cache and mapped QKV storage, not additional physical VRAM. Attention uses Flash SDPA on the GPU and synchronized HIP transfers.
+
+### Measured result
+
+One local validation compared the earlier synchronous ROCm candidate against the staged-residency/Flash SDPA implementation, using a single MI210 (gfx90a), ROCm 7.2, PyTorch 2.14.1 and ComfyUI 0.47.0. The workload was H3 I2V at 1280 × 736, 24 fps, approximately 5 seconds, with four sampling steps.
+
+| Measurement | Earlier candidate | Staged RAM + Flash SDPA |
+|---|---:|---:|
+| Four-step sampling | 29 min 08 s | 3 min 49 s |
+| Sampling speedup | 1× | **7.62×** |
+| Video VAE decode | Not completed | 46.7 s |
+| H.264/AAC encoding and validation | Not completed | 4.2 s |
+| Complete 5-second video | Not completed | Verified |
+
+The speedup is **sampling-only**, not a full-pipeline or cross-hardware benchmark. The earlier candidate finished sampling but its watchdog expired before video decoding. The new path produced a validated MP4. The test worker had swap disabled in its own cgroup; no swap use, OOM or repeated model-loader reads were observed after warmup. These observations are scoped to this run and do not imply that all disk I/O is eliminated. Initial checkpoint loading and output encoding still require storage access.
+
+### Try it on a dedicated AMD worker
+
+From the repository root, activate a compatible ComfyUI Python environment and set `COMFY_ROOT` to its checkout. Choose one idle MI210 and follow the [integration build, placement and validation guide](integrations/comfyui/MFlashKV_H3_ROCm/README.md).
+
+```sh
+make -C integrations/comfyui/MFlashKV_H3_ROCm ARCH=gfx90a
+python integrations/comfyui/test_h3_cache.py
+HIP_VISIBLE_DEVICES=0 ROCR_VISIBLE_DEVICES=0 PYTHONPATH="$COMFY_ROOT" \
+  timeout -k 10 100 python integrations/comfyui/check_h3_rocm.py
+```
+
+The cache tests are synthetic; the ROCm check tests representative query rows against reference SDPA. For the video workload, the host application must supply its own H3 checkpoints, adapter, image/audio conditioning and sampler. Use the documented serialized `active_weights()` scopes for CLIP, UNet and VAE stages in a bounded single-job process with `MemorySwapMax=0`. The implementation does not claim support for arbitrary ComfyUI graphs, other GPUs, multi-GPU inference, sparse attention, or longer/full-length video. No model files or sample media are distributed with this integration.
+
 ## SSD access while the target module is active
 
 The `mflashkv_target.ko` kernel module runs on the SSD host. It takes exclusive control of the selected NVMe controller, creates I/O queues for the initiator and exposes its control interface at `/dev/mflashkv_target`. Before takeover, unmount filesystems, disable swap on the controller and stop I/O to all its namespaces. Once the native `nvme` driver is unbound, Linux loses block-device access to those namespaces and their filesystems.
